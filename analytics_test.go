@@ -35,7 +35,7 @@ func forwarderFor(t *testing.T, srv *httptest.Server) (*Forwarder, *miniredis.Mi
 	t.Helper()
 	mr := miniredis.RunT(t)
 	f := NewForwarder(ForwarderConfig{
-		ControlURL: srv.URL, Token: "mbn_x", NodeSlug: "edge-1",
+		ControlURL: srv.URL, Token: "mbn_x", NodeName: "edge-1",
 		RedisAddr: mr.Addr(), Stream: "goma:analytics", BatchSize: 10,
 	})
 	if f == nil {
@@ -268,9 +268,9 @@ func TestNewForwarderNeedsFullConfig(t *testing.T) {
 		name string
 		cfg  ForwarderConfig
 	}{
-		{"no redis", ForwarderConfig{Stream: "s", NodeSlug: "n"}},
-		{"no stream", ForwarderConfig{RedisAddr: "a", NodeSlug: "n"}},
-		{"no slug", ForwarderConfig{RedisAddr: "a", Stream: "s"}},
+		{"no redis", ForwarderConfig{Stream: "s", NodeName: "n"}},
+		{"no stream", ForwarderConfig{RedisAddr: "a", NodeName: "n"}},
+		{"no node name", ForwarderConfig{RedisAddr: "a", Stream: "s"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if NewForwarder(tt.cfg) != nil {
@@ -298,7 +298,7 @@ func TestEventPayload(t *testing.T) {
 // Redis is unreachable until the agent joins the gateway network, so a first failure must not end the forwarder.
 func TestForwarderWaitsForAnUnreachableRedis(t *testing.T) {
 	f := NewForwarder(ForwarderConfig{
-		NodeSlug: "edge", Stream: "goma:analytics",
+		NodeName: "edge", Stream: "goma:analytics",
 		RedisAddr: "127.0.0.1:1", ControlURL: "http://127.0.0.1:1", Token: "t",
 		BatchSize: 10, Interval: 10 * time.Millisecond,
 	})
