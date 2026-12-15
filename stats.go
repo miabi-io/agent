@@ -1,4 +1,20 @@
-// SPDX-FileCopyrightText: 2026 Jonas Kaninda
+// Copyright (c) 2026 Jonas Kaninda.
+//
+// This file is part of Miabi.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package main
@@ -7,7 +23,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	goutils "github.com/jkaninda/go-utils"
@@ -52,31 +67,17 @@ func startStatsPusher(ctx context.Context, cfg Config) {
 		logger.Info("host stats push disabled")
 		return
 	}
-	p, err := newStatsPusher(cfg)
-	if err != nil {
-		logger.Warn("host stats push disabled: bad TLS config", "error", err)
-		return
-	}
+	p := newStatsPusher(cfg)
 	p.id = identity(ctx, cfg.DockerHost)
 	p.run(ctx, interval)
 }
 
-func newStatsPusher(cfg Config) (*statsPusher, error) {
-	tlsCfg, err := clientTLS(cfg)
-	if err != nil {
-		return nil, err
-	}
+func newStatsPusher(cfg Config) *statsPusher {
 	return &statsPusher{
-		cfg: cfg,
-		api: client.New(strings.TrimRight(cfg.ControlURL, "/"),
-			client.WithHTTPClient(&http.Client{Timeout: 10 * time.Second,
-				Transport: &http.Transport{TLSClientConfig: tlsCfg}}),
-			client.WithBearerToken(cfg.Token),
-			client.WithHeader("Accept", "application/json"),
-			client.WithUserAgent("miabi-agent"),
-		),
+		cfg:     cfg,
+		api:     apiClient(cfg, 10*time.Second),
 		sampler: &hoststats.Sampler{ProcPath: "/proc"},
-	}, nil
+	}
 }
 
 func (p *statsPusher) run(ctx context.Context, interval time.Duration) {

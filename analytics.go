@@ -1,11 +1,28 @@
-// SPDX-FileCopyrightText: 2026 Jonas Kaninda
+// Copyright (c) 2026 Jonas Kaninda.
+//
+// This file is part of Miabi.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package main
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,8 +44,8 @@ type ForwarderConfig struct {
 	RedisAddr  string
 	RedisPass  string
 	Stream     string
-	Insecure   bool
-	CACert     string
+	Version    string
+	TLS        *tls.Config
 	BatchSize  int
 	Interval   time.Duration
 }
@@ -48,6 +65,8 @@ type Forwarder struct {
 	cfg ForwarderConfig
 	rdb *redis.Client
 	api *client.Client
+	// replay re-reads this consumer's unacked entries, which a plain ">" read never returns again.
+	replay bool
 }
 
 type forwarderSettings struct {
@@ -60,18 +79,7 @@ type forwarderSettings struct {
 
 // FetchForwarderConfig asks the control plane how this node should forward; env overrides win.
 func FetchForwarderConfig(ctx context.Context, cfg Config) (ForwarderConfig, error) {
-	tlsCfg, err := clientTLS(cfg)
-	if err != nil {
-		return ForwarderConfig{}, err
-	}
-	api := client.New(strings.TrimRight(cfg.ControlURL, "/"),
-		client.WithHTTPClient(&http.Client{Timeout: 15 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: tlsCfg}}),
-		client.WithBearerToken(cfg.Token),
-		client.WithHeader("Accept", "application/json"),
-		client.WithUserAgent("miabi-agent"),
-	)
-	resp, err := api.Get("/api/v1/agent/analytics-config").WithContext(ctx).Do()
+	resp, err := apiClient(cfg, 15*time.Second).Get("/api/v1/agent/analytics-config").WithContext(ctx).Do()
 	if err != nil {
 		return ForwarderConfig{}, err
 	}
@@ -92,7 +100,7 @@ func FetchForwarderConfig(ctx context.Context, cfg Config) (ForwarderConfig, err
 	return ForwarderConfig{
 		ControlURL: cfg.ControlURL, Token: cfg.Token, NodeSlug: s.Node,
 		RedisAddr: s.RedisAddr, RedisPass: s.RedisPassword, Stream: s.Stream,
-		Insecure: cfg.Insecure, CACert: cfg.CACert,
+		Version: cfg.Version, TLS: cfg.TLS,
 	}, nil
 }
 
@@ -107,20 +115,11 @@ func NewForwarder(cfg ForwarderConfig) *Forwarder {
 	if cfg.Interval <= 0 {
 		cfg.Interval = defaultInterval
 	}
-	tlsCfg, err := clientTLS(Config{Insecure: cfg.Insecure, CACert: cfg.CACert})
-	if err != nil {
-		logger.Warn("analytics forwarder disabled: bad TLS config", "error", err)
-		return nil
-	}
-	httpc := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsCfg}}
 	return &Forwarder{
-		cfg: cfg,
-		rdb: redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPass}),
-		api: client.New(strings.TrimRight(cfg.ControlURL, "/"),
-			client.WithHTTPClient(httpc),
-			client.WithBearerToken(cfg.Token),
-			client.WithHeader("Accept", "application/json"),
-			client.WithUserAgent("miabi-agent"),
+		cfg:    cfg,
+		replay: true,
+		rdb:    redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPass}),
+		api: apiClient(Config{ControlURL: cfg.ControlURL, Token: cfg.Token, Version: cfg.Version, TLS: cfg.TLS}, 30*time.Second,
 			client.WithRetry(client.RetryPolicy{MaxAttempts: 3, BaseDelay: time.Second, MaxDelay: 10 * time.Second}),
 		),
 	}
@@ -174,10 +173,15 @@ func (f *Forwarder) ensureGroup(ctx context.Context) error {
 	return nil
 }
 
+// readBatch reads new entries, or with replay set the entries delivered earlier but never ACKed.
 func (f *Forwarder) readBatch(ctx context.Context) ([]redis.XStream, error) {
+	start := ">"
+	if f.replay {
+		start = "0"
+	}
 	return f.rdb.XReadGroup(ctx, &redis.XReadGroupArgs{
 		Group: forwarderGroup, Consumer: forwarderConsumer,
-		Streams: []string{f.cfg.Stream, ">"},
+		Streams: []string{f.cfg.Stream, start},
 		Count:   int64(f.cfg.BatchSize), Block: forwarderBlock,
 	}).Result()
 }
@@ -195,6 +199,7 @@ func (f *Forwarder) drainOnce(ctx context.Context) (int, error) {
 		if gerr := f.ensureGroup(ctx); gerr != nil {
 			return 0, gerr
 		}
+		f.replay = false
 		res, err = f.readBatch(ctx)
 	}
 	if errors.Is(err, redis.Nil) {
@@ -202,6 +207,10 @@ func (f *Forwarder) drainOnce(ctx context.Context) (int, error) {
 	}
 	if err != nil {
 		return 0, err
+	}
+	if f.replay && countMessages(res) == 0 {
+		f.replay = false
+		return f.drainOnce(ctx)
 	}
 
 	ids := make([]string, 0, f.cfg.BatchSize)
@@ -217,15 +226,12 @@ func (f *Forwarder) drainOnce(ctx context.Context) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	// Nothing parseable: ACK anyway, or the batch blocks the stream forever.
+	// Nothing parseable (or trimmed by MAXLEN while pending): ACK anyway, or the batch blocks the stream forever.
 	if len(events) == 0 {
 		return len(ids), f.ack(ctx, ids)
 	}
 
-	batchID, err := randomID()
-	if err != nil {
-		return 0, err
-	}
+	batchID := batchIDFor(f.cfg.Stream, ids)
 	if err := f.post(ctx, batchID, events); err != nil {
 		var he *client.HTTPError
 		// A batch the manager will never accept must not be retried forever.
@@ -233,9 +239,18 @@ func (f *Forwarder) drainOnce(ctx context.Context) (int, error) {
 			logger.Warn("analytics batch rejected, dropping", "status", he.StatusCode, "events", len(events))
 			return len(ids), f.ack(ctx, ids)
 		}
+		f.replay = true
 		return 0, err
 	}
 	return len(ids), f.ack(ctx, ids)
+}
+
+func countMessages(res []redis.XStream) int {
+	n := 0
+	for _, st := range res {
+		n += len(st.Messages)
+	}
+	return n
 }
 
 // ACK happens only after this returns nil; a lost reply costs a replay, which the manager dedupes on batch id.
@@ -251,7 +266,11 @@ func (f *Forwarder) post(ctx context.Context, batchID string, events []json.RawM
 }
 
 func (f *Forwarder) ack(ctx context.Context, ids []string) error {
-	return f.rdb.XAck(ctx, f.cfg.Stream, forwarderGroup, ids...).Err()
+	err := f.rdb.XAck(ctx, f.cfg.Stream, forwarderGroup, ids...).Err()
+	if err != nil {
+		f.replay = true
+	}
+	return err
 }
 
 // The only field Miabi's consumer reads; getting it wrong drops every event silently.
@@ -269,12 +288,10 @@ func eventPayload(values map[string]any) (json.RawMessage, bool) {
 	return nil, false
 }
 
-func randomID() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
+// Derived from the entry ids, so a replayed batch keeps its id and the manager's dedupe still applies.
+func batchIDFor(stream string, ids []string) string {
+	sum := sha256.Sum256([]byte(stream + "\x00" + strings.Join(ids, ",")))
+	return hex.EncodeToString(sum[:16])
 }
 
 func sleep(ctx context.Context, d time.Duration) {
@@ -314,12 +331,12 @@ func applyForwarderEnv(fc *ForwarderConfig, cfg Config) {
 	if v := goutils.Env("MIABI_GATEWAY_REDIS_ADDR", ""); v != "" {
 		fc.RedisAddr = v
 	}
-	if v := goutils.Env("GATEWAY_REDIS_PASSWORD", ""); v != "" {
+	if v := goutils.Env("MIABI_GATEWAY_REDIS_PASSWORD", goutils.Env("GATEWAY_REDIS_PASSWORD", "")); v != "" {
 		fc.RedisPass = v
 	}
 	if v := goutils.Env("MIABI_ANALYTICS_STREAM", ""); v != "" {
 		fc.Stream = v
 	}
 	fc.ControlURL, fc.Token = cfg.ControlURL, cfg.Token
-	fc.Insecure, fc.CACert = cfg.Insecure, cfg.CACert
+	fc.Version, fc.TLS = cfg.Version, cfg.TLS
 }

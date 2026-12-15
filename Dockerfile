@@ -8,7 +8,7 @@ COPY . .
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /miabi-agent .
 
-FROM alpine:3.20
+FROM alpine:3.25
 # Re-declare in this stage so ${VERSION} is in scope for the label below.
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Miabi Agent" \

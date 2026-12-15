@@ -1,10 +1,27 @@
-// SPDX-FileCopyrightText: 2026 Jonas Kaninda
+// Copyright (c) 2026 Jonas Kaninda.
+//
+// This file is part of Miabi.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package main
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
@@ -23,8 +40,9 @@ type Config struct {
 	Insecure   bool   // skip TLS verification of the control plane (last resort)
 	// CACert trusts a specific certificate authority for the control plane
 	CACert      string
-	Version     string // agent build version, reported to the control plane
-	ContainerID string // the agent's own container id, reported so it is protected from removal
+	TLS         *tls.Config // resolved once from Insecure/CACert; nil means the system pool
+	Version     string      // agent build version, reported to the control plane
+	ContainerID string      // the agent's own container id, reported so it is protected from removal
 }
 
 const connectPath = "/api/v1/agent/connect"
@@ -38,15 +56,9 @@ func Run(ctx context.Context, cfg Config) error {
 		header.Set("X-Agent-Container-ID", cfg.ContainerID)
 	}
 
-	if id := identity(ctx, cfg.DockerHost); id.Hostname != "" || id.SwarmNodeID != "" {
-		if id.Hostname != "" {
-			header.Set("X-Agent-Hostname", id.Hostname)
-		}
-		if id.SwarmNodeID != "" {
-			header.Set("X-Agent-Swarm-Node-ID", id.SwarmNodeID)
-		}
-		logger.Info("node identity", "hostname", id.Hostname, "swarm_node_id", id.SwarmNodeID)
-	}
+	last := identity(ctx, cfg.DockerHost)
+	setIdentityHeaders(header, last)
+	logger.Info("node identity", "hostname", last.Hostname, "swarm_node_id", last.SwarmNodeID)
 	opts := wstunnel.ClientOptions{
 		URL:    wstunnel.URL(cfg.ControlURL, connectPath),
 		Header: header,
@@ -56,8 +68,16 @@ func Run(ctx context.Context, cfg Config) error {
 		OnConnect: func() {
 			logger.Info("connected to control plane", "control_url", cfg.ControlURL)
 		},
+		// Serve reuses the header map on its next dial, so this picks up Docker coming up late or a swarm join.
 		OnError: func(err error) {
 			logger.Warn("agent disconnected", "error", err)
+			id := identity(ctx, cfg.DockerHost)
+			if id == (Identity{}) || id == last {
+				return
+			}
+			last = id
+			setIdentityHeaders(header, id)
+			logger.Info("node identity changed", "hostname", id.Hostname, "swarm_node_id", id.SwarmNodeID)
 		},
 	}
 	// The handler blocks for the session's lifetime, so wstunnel.Serve reconnects when it returns.
@@ -67,13 +87,23 @@ func Run(ctx context.Context, cfg Config) error {
 			if err != nil {
 				return err
 			}
-			go pipeToDocker(stream, cfg.DockerHost)
+			go pipeToDocker(stream, cfg.DockerHost, sess.IsClosed)
 		}
 	})
 }
 
+func setIdentityHeaders(h http.Header, id Identity) {
+	for key, v := range map[string]string{"X-Agent-Hostname": id.Hostname, "X-Agent-Swarm-Node-ID": id.SwarmNodeID} {
+		if v == "" {
+			h.Del(key)
+		} else {
+			h.Set(key, v)
+		}
+	}
+}
+
 // pipeToDocker proxies one tunnel stream to the local Docker daemon.
-func pipeToDocker(stream net.Conn, dockerHost string) {
+func pipeToDocker(stream net.Conn, dockerHost string, sessionClosed func() bool) {
 	defer func() { _ = stream.Close() }()
 	dconn, err := dialDocker(dockerHost)
 	if err != nil {
@@ -81,10 +111,22 @@ func pipeToDocker(stream net.Conn, dockerHost string) {
 		return
 	}
 	defer func() { _ = dconn.Close() }()
-	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(dconn, stream); done <- struct{}{} }()
-	go func() { _, _ = io.Copy(stream, dconn); done <- struct{}{} }()
-	<-done
+	fromControl := make(chan error, 1)
+	fromDocker := make(chan struct{})
+	go func() { _, err := io.Copy(dconn, stream); fromControl <- err }()
+	go func() { _, _ = io.Copy(stream, dconn); close(fromDocker) }()
+	select {
+	case <-fromDocker:
+	case err := <-fromControl:
+		// A clean EOF is the control plane closing stdin (exec/attach); Docker may still be writing its reply.
+		if err != nil || sessionClosed() {
+			return
+		}
+		if cw, ok := dconn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		<-fromDocker
+	}
 }
 
 // dialDocker connects to the local Docker daemon described by DOCKER_HOST.

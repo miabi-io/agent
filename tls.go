@@ -1,4 +1,20 @@
-// SPDX-FileCopyrightText: 2026 Jonas Kaninda
+// Copyright (c) 2026 Jonas Kaninda.
+//
+// This file is part of Miabi.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package main
@@ -8,31 +24,49 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/jkaninda/logger"
+	"github.com/jkaninda/okapi/client"
 )
 
 // MIABI_CA_CERT still verifies against the operator CA; --insecure verifies nothing and allows impersonation.
 
 func tlsDialer(cfg Config) *websocket.Dialer {
-	tlsCfg, err := clientTLS(cfg)
-	if err != nil {
-		logger.Warn("TLS configuration was ignored", "error", err)
-		return nil
-	}
-	if tlsCfg == nil {
+	if cfg.TLS == nil {
 		return nil
 	}
 	d := *websocket.DefaultDialer
-	d.TLSClientConfig = tlsCfg
+	d.TLSClientConfig = cfg.TLS.Clone()
 	return &d
 }
 
+// Cloned from the default transport so HTTPS_PROXY and its timeouts apply, as they do to the tunnel's dialer.
+func apiClient(cfg Config, timeout time.Duration, opts ...client.Option) *client.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	// A clone: the transport adds "h2" to NextProtos in place, which would break the tunnel's WebSocket handshake.
+	if cfg.TLS != nil {
+		t.TLSClientConfig = cfg.TLS.Clone()
+	}
+	base := []client.Option{
+		client.WithHTTPClient(&http.Client{Timeout: timeout, Transport: t}),
+		client.WithBearerToken(cfg.Token),
+		client.WithHeader("Accept", "application/json"),
+		client.WithUserAgent("miabi-agent/" + cfg.Version),
+	}
+	return client.New(strings.TrimRight(cfg.ControlURL, "/"), append(base, opts...)...)
+}
+
 func clientTLS(cfg Config) (*tls.Config, error) {
-	pem := caPEM(cfg.CACert)
+	pem, err := caPEM(cfg.CACert)
+	if err != nil {
+		return nil, err
+	}
 
 	// Insecure wins if both are set, but warn that the supplied CA then does nothing.
 	if cfg.Insecure {
@@ -61,29 +95,28 @@ func clientTLS(cfg Config) (*tls.Config, error) {
 }
 
 // MIABI_CA_CERT accepts inline PEM, base64 PEM (newlines don't survive env transports), or a file path.
-func caPEM(v string) string {
+func caPEM(v string) (string, error) {
 	v = strings.TrimSpace(v)
 	switch {
 	case v == "":
-		return ""
+		return "", nil
 	case strings.Contains(v, "BEGIN CERTIFICATE"):
-		return v
+		return v, nil
 	case strings.HasPrefix(v, "/"):
 		return readCAFile(v)
 	}
 	// Fall back to reading it as a path so a relative one still works.
 	if decoded, err := base64.StdEncoding.DecodeString(v); err == nil &&
 		strings.Contains(string(decoded), "BEGIN CERTIFICATE") {
-		return string(decoded)
+		return string(decoded), nil
 	}
 	return readCAFile(v)
 }
 
-func readCAFile(path string) string {
+func readCAFile(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		logger.Warn("could not read the CA certificate file", "path", path, "error", err)
-		return ""
+		return "", fmt.Errorf("MIABI_CA_CERT is not a PEM certificate and could not be read as a file: %w", err)
 	}
-	return string(b)
+	return string(b), nil
 }

@@ -1,4 +1,20 @@
-// SPDX-FileCopyrightText: 2026 Jonas Kaninda
+// Copyright (c) 2026 Jonas Kaninda.
+//
+// This file is part of Miabi.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package main
@@ -46,10 +62,7 @@ func TestStatsPusherPostsAReportWithItsIdentity(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	p, err := newStatsPusher(Config{ControlURL: srv.URL, Token: "mbc_cluster", Version: "1.2.3"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := newStatsPusher(Config{ControlURL: srv.URL, Token: "mbc_cluster", Version: "1.2.3"})
 	p.sampler.ProcPath = dir
 	p.id = Identity{Hostname: "worker-1", SwarmNodeID: "swarm-abc"}
 
@@ -79,10 +92,7 @@ func TestStatsPusherBacksOffWhenTheEndpointIsMissing(t *testing.T) {
 			w.WriteHeader(status)
 		}))
 		dir := t.TempDir()
-		p, err := newStatsPusher(Config{ControlURL: srv.URL, Token: "mbn_x"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		p := newStatsPusher(Config{ControlURL: srv.URL, Token: "mbn_x"})
 		p.sampler.ProcPath = dir
 		p.id = Identity{SwarmNodeID: "known"}
 		fakeProc(t, dir, "cpu  100 0 0 100 0 0 0 0 0 0")
