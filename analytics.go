@@ -40,7 +40,7 @@ import (
 type ForwarderConfig struct {
 	ControlURL string
 	Token      string
-	NodeSlug   string
+	NodeName   string
 	RedisAddr  string
 	RedisPass  string
 	Stream     string
@@ -98,7 +98,7 @@ func FetchForwarderConfig(ctx context.Context, cfg Config) (ForwarderConfig, err
 		return ForwarderConfig{}, nil
 	}
 	return ForwarderConfig{
-		ControlURL: cfg.ControlURL, Token: cfg.Token, NodeSlug: s.Node,
+		ControlURL: cfg.ControlURL, Token: cfg.Token, NodeName: s.Node,
 		RedisAddr: s.RedisAddr, RedisPass: s.RedisPassword, Stream: s.Stream,
 		Version: cfg.Version, TLS: cfg.TLS,
 	}, nil
@@ -106,7 +106,7 @@ func FetchForwarderConfig(ctx context.Context, cfg Config) (ForwarderConfig, err
 
 // NewForwarder builds a forwarder, or nil when the node is not configured for it.
 func NewForwarder(cfg ForwarderConfig) *Forwarder {
-	if cfg.RedisAddr == "" || cfg.Stream == "" || cfg.NodeSlug == "" {
+	if cfg.RedisAddr == "" || cfg.Stream == "" || cfg.NodeName == "" {
 		return nil
 	}
 	if cfg.BatchSize <= 0 {
@@ -141,7 +141,7 @@ func (f *Forwarder) Run(ctx context.Context) {
 		}
 		sleep(ctx, forwarderRetryDelay)
 	}
-	logger.Info("analytics forwarder started", "stream", f.cfg.Stream, "node", f.cfg.NodeSlug)
+	logger.Info("analytics forwarder started", "stream", f.cfg.Stream, "node", f.cfg.NodeName)
 
 	errs := 0
 	for {
@@ -256,7 +256,7 @@ func countMessages(res []redis.XStream) int {
 // ACK happens only after this returns nil; a lost reply costs a replay, which the manager dedupes on batch id.
 func (f *Forwarder) post(ctx context.Context, batchID string, events []json.RawMessage) error {
 	body := map[string]any{"batch_id": batchID, "events": events}
-	resp, err := f.api.Post("/api/v1/provider/"+f.cfg.NodeSlug+"/analytics").
+	resp, err := f.api.Post("/api/v1/provider/"+f.cfg.NodeName+"/analytics").
 		WithContext(ctx).Header("Idempotency-Key", batchID).JSONBody(body).Do()
 	if err != nil {
 		return err
@@ -325,8 +325,8 @@ func startForwarder(ctx context.Context, cfg Config) {
 
 // applyForwarderEnv lets the operator override any resolved setting.
 func applyForwarderEnv(fc *ForwarderConfig, cfg Config) {
-	if v := goutils.Env("MIABI_NODE_SLUG", ""); v != "" {
-		fc.NodeSlug = v
+	if v := goutils.Env("MIABI_NODE_NAME", goutils.Env("MIABI_NODE_SLUG", "")); v != "" {
+		fc.NodeName = v
 	}
 	if v := goutils.Env("MIABI_GATEWAY_REDIS_ADDR", ""); v != "" {
 		fc.RedisAddr = v

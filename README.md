@@ -37,7 +37,7 @@ The analytics forwarder takes its settings from the control plane. These overrid
 
 | Variable | Description |
 |----------|-------------|
-| `MIABI_NODE_SLUG` | Node slug the events are reported under |
+| `MIABI_NODE_NAME` | Node name the events are reported under (`MIABI_NODE_SLUG` is still read) |
 | `MIABI_GATEWAY_REDIS_ADDR` | Address of the node gateway's Redis |
 | `MIABI_GATEWAY_REDIS_PASSWORD` | Its password (`GATEWAY_REDIS_PASSWORD` is still read) |
 | `MIABI_ANALYTICS_STREAM` | Redis stream the gateway writes events to |
