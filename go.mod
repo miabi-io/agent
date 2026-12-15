@@ -1,6 +1,6 @@
 module github.com/miabi-io/agent
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
@@ -8,7 +8,7 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	github.com/jkaninda/go-utils v0.1.4
 	github.com/jkaninda/logger v0.0.5
-	github.com/jkaninda/okapi v1.2.1
+	github.com/jkaninda/okapi v1.2.2
 	github.com/jkaninda/wstunnel v0.0.2
 	github.com/redis/go-redis/v9 v9.23.0
 )
