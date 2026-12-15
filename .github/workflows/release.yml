@@ -33,6 +33,10 @@ jobs:
 
   image:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # keyless cosign signing
     steps:
       - uses: actions/checkout@v7
 
@@ -41,6 +45,7 @@ jobs:
 
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
+      - uses: sigstore/cosign-installer@v4
 
       # Docker Hub is primary (matches the platform default miabi/agent); GHCR is a mirror.
       - name: Log in to Docker Hub
@@ -58,6 +63,7 @@ jobs:
 
       # Node agent: the thin Docker proxy a node runs to join the control plane.
       - name: Build and push agent
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -71,6 +77,15 @@ jobs:
             miabi/agent:${{ env.VERSION }}
             ghcr.io/miabi-io/agent:latest
             ghcr.io/miabi-io/agent:${{ env.VERSION }}
+
+      # Keyless: signs by digest, so every tag of the push is covered, under this workflow's OIDC identity.
+      - name: Sign image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          for image in miabi/agent ghcr.io/miabi-io/agent; do
+            cosign sign --yes "${image}@${DIGEST}"
+          done
 
   publish-version:
     runs-on: ubuntu-latest
