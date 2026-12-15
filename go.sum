@@ -15,8 +15,8 @@ github.com/jkaninda/go-utils v0.1.4 h1:ZdNlI+yLWc4/S0qKcCNQIPj+6lHSdJcGaxtRADAif
 github.com/jkaninda/go-utils v0.1.4/go.mod h1:Aa54jEAcDykc3CnOdreqZG80UfSZOvrYecyusu+oPb4=
 github.com/jkaninda/logger v0.0.5 h1:fTHKgDsHtuN8rkSBvwe6QStfi8yIdm8O3r0g99dRDTY=
 github.com/jkaninda/logger v0.0.5/go.mod h1:ZUXJ2BdxDPG6e8t6mbKhc2ZFaFi2Iuy/4ukquFrPkFE=
-github.com/jkaninda/okapi v1.2.1 h1:cTvfDwO4dknew4QEqebHAEbryZcAtzpdfFOpXEgyQu8=
-github.com/jkaninda/okapi v1.2.1/go.mod h1:RTX7E5LMWFLezxYp1im/L50PQSmrxOKiXo6f3C/Xk/Q=
+github.com/jkaninda/okapi v1.2.2 h1:5o1H7VsLThlvOJSQ/7urHqEixlYYAKm/yCnbw44/ZyI=
+github.com/jkaninda/okapi v1.2.2/go.mod h1:eVE0ESCbDl9RD9RFFDR7AHhFR2fjbqKUTrmUDVIWELQ=
 github.com/jkaninda/wstunnel v0.0.2 h1:ljsi8z3OWdWhHN1/1x+rFWYCcN0kgv8LdP57KgVOWfI=
 github.com/jkaninda/wstunnel v0.0.2/go.mod h1:BTwnAUbTEMP0pZCE3VaN9YU+ALLvtNKSYKhXoD/gfkY=
 github.com/klauspost/cpuid/v2 v2.4.0 h1:S6Hrbc7+ywsr0r+RLapfGBHfyefhCTwEh3A0tV913Dw=
