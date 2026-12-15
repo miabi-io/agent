@@ -22,11 +22,25 @@ tunnel; the agent just copies bytes between each tunnel stream and the socket.
 
 ## Configuration (environment)
 
-| Variable                | Required | Default                        | Description |
-|-------------------------|----------|--------------------------------|-------------|
-| `MIABI_CONTROL_URL` | yes      | —                              | Control plane base URL, e.g. `https://miabi.example.com` |
-| `MIABI_NODE_TOKEN`  | yes      | —                              | Join token shown once when the node was added (`mbn_…`) |
-| `DOCKER_HOST`           | no       | `unix:///var/run/docker.sock`  | Local Docker endpoint |
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `MIABI_CONTROL_URL` | yes | — | Control plane base URL, e.g. `https://miabi.example.com` |
+| `MIABI_NODE_TOKEN` | yes | — | Join token shown once when the node was added (`mbn_…`) |
+| `DOCKER_HOST` | no | `unix:///var/run/docker.sock` | Local Docker endpoint (`unix://` or `tcp://`) |
+| `MIABI_CA_CERT` | no | — | CA that signed the control plane's certificate: inline PEM, base64 PEM or a file path. The agent refuses to start if it is not a valid certificate |
+| `MIABI_AGENT_INSECURE_SKIP_VERIFY` | no | `false` | Skip TLS verification of the control plane. Last resort: prefer `MIABI_CA_CERT` |
+| `MIABI_AGENT_STATS_INTERVAL` | no | `15s` | How often host CPU and memory are pushed; `0` turns it off |
+| `MIABI_DEV_MODE` | no | `false` | Human-readable debug logs instead of JSON |
+| `HTTPS_PROXY`, `NO_PROXY` | no | — | Outbound proxy for every connection to the control plane |
+
+The analytics forwarder takes its settings from the control plane. These override them:
+
+| Variable | Description |
+|----------|-------------|
+| `MIABI_NODE_SLUG` | Node slug the events are reported under |
+| `MIABI_GATEWAY_REDIS_ADDR` | Address of the node gateway's Redis |
+| `MIABI_GATEWAY_REDIS_PASSWORD` | Its password (`GATEWAY_REDIS_PASSWORD` is still read) |
+| `MIABI_ANALYTICS_STREAM` | Redis stream the gateway writes events to |
 
 The control plane reconnect is automatic with exponential backoff.
 

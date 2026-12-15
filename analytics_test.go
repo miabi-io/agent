@@ -1,4 +1,20 @@
-// SPDX-FileCopyrightText: 2026 Jonas Kaninda
+// Copyright (c) 2026 Jonas Kaninda.
+//
+// This file is part of Miabi.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 package main
@@ -101,6 +117,85 @@ func TestForwarderKeepsEventsWhenTheManagerFails(t *testing.T) {
 	}
 	if p := pending(t, f); p != 2 {
 		t.Errorf("pending = %d, want the 2 unacked events kept for retry", p)
+	}
+}
+
+func TestForwarderResendsUnackedEventsWithTheSameBatchID(t *testing.T) {
+	fail := true
+	var batches []string
+	var sizes []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			BatchID string            `json:"batch_id"`
+			Events  []json.RawMessage `json:"events"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		batches = append(batches, body.BatchID)
+		sizes = append(sizes, len(body.Events))
+		if fail {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer srv.Close()
+
+	f, _ := forwarderFor(t, srv)
+	push(t, f, 2)
+
+	if _, err := f.drainOnce(context.Background()); err == nil {
+		t.Fatal("expected an error when the manager is down")
+	}
+	fail = false
+	push(t, f, 1)
+
+	n, err := f.drainOnce(context.Background())
+	if err != nil {
+		t.Fatalf("drainOnce: %v", err)
+	}
+	if n != 2 || sizes[len(sizes)-1] != 2 {
+		t.Fatalf("resent %d events, want the 2 unacked ones first", n)
+	}
+	if batches[0] != batches[len(batches)-1] {
+		t.Errorf("replayed batch id %q differs from the original %q", batches[len(batches)-1], batches[0])
+	}
+	if n, err := f.drainOnce(context.Background()); err != nil || n != 1 {
+		t.Fatalf("then the new event: moved %d, err %v", n, err)
+	}
+	if p := pending(t, f); p != 0 {
+		t.Errorf("%d entries still pending", p)
+	}
+}
+
+func TestForwarderReplaysEntriesLeftPendingByAPreviousRun(t *testing.T) {
+	var got int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Events []json.RawMessage `json:"events"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got += len(body.Events)
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer srv.Close()
+
+	f, _ := forwarderFor(t, srv)
+	push(t, f, 3)
+	f.replay = false
+	if _, err := f.readBatch(context.Background()); err != nil {
+		t.Fatalf("readBatch: %v", err)
+	}
+
+	restarted := NewForwarder(f.cfg)
+	t.Cleanup(func() { _ = restarted.rdb.Close() })
+	if _, err := restarted.drainOnce(context.Background()); err != nil {
+		t.Fatalf("drainOnce: %v", err)
+	}
+	if got != 3 {
+		t.Errorf("replayed %d events, want the 3 left pending", got)
+	}
+	if p := pending(t, f); p != 0 {
+		t.Errorf("%d entries still pending", p)
 	}
 }
 
